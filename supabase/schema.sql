@@ -24,7 +24,7 @@ create table public.profiles (
   fun_facts text[] default '{}',
   links jsonb default '[]',
   onboarded boolean default false,
-  status text default 'online',
+  status text not null default 'offline',
   is_seed boolean default false,
   last_seen timestamptz default now(),
   projects jsonb default '[]',
@@ -122,6 +122,26 @@ create table public.thread_reads (
   user_id uuid not null,
   primary key (message_id, user_id)
 );
+
+-- Enable realtime delivery for chat events when the Supabase publication exists.
+do $$
+declare
+  table_name text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach table_name in array array['thread_messages', 'thread_reads', 'threads'] loop
+      if not exists (
+        select 1 from pg_publication_tables
+        where pubname = 'supabase_realtime'
+          and schemaname = 'public'
+          and tablename = table_name
+      ) then
+        execute format('alter publication supabase_realtime add table public.%I', table_name);
+      end if;
+    end loop;
+  end if;
+end
+$$;
 
 -- ---------------------------------------------------------------- arena
 create table public.debates (
@@ -296,9 +316,24 @@ begin
 end
 $$;
 
+create or replace function public.accept_thread(tid uuid)
+returns void language plpgsql security definer set search_path to 'public' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null then raise exception 'not signed in'; end if;
+  update threads set status = 'inbox'
+  where id = tid
+    and status = 'request'
+    and requested_by <> me
+    and exists (select 1 from thread_members where thread_id = tid and user_id = me);
+  if not found then raise exception 'request not found or not permitted'; end if;
+end
+$$;
+
 grant execute on function public.signup_username(text, text) to anon, authenticated;
 grant execute on function public.start_thread(text, text, uuid[]) to authenticated;
 grant execute on function public.mark_thread_read(uuid) to authenticated;
+grant execute on function public.accept_thread(uuid) to authenticated;
 grant execute on function public.is_thread_member(uuid) to authenticated;
 grant execute on function public.is_mod() to authenticated;
 
@@ -351,7 +386,9 @@ create policy chm_ins on public.channel_messages for insert to authenticated wit
 create policy chm_mod_del on public.channel_messages for delete to authenticated using (public.is_mod());
 
 create policy th_sel on public.threads for select to authenticated using (is_thread_member(id));
-create policy th_upd on public.threads for update to authenticated using (is_thread_member(id)) with check (true);
+create policy th_del_request on public.threads for delete to authenticated using (
+  is_thread_member(id) and status = 'request' and requested_by <> auth.uid()
+);
 create policy tm_sel on public.thread_members for select to authenticated using (is_thread_member(thread_id));
 create policy tmsg_sel on public.thread_messages for select to authenticated using (is_thread_member(thread_id));
 create policy tmsg_ins on public.thread_messages for insert to authenticated with check (
