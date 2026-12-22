@@ -4,13 +4,15 @@ import { compressImage } from './img'
 const url = import.meta.env.VITE_SUPABASE_URL
 const key = import.meta.env.VITE_SUPABASE_ANON_KEY
 
-export const supabase = createClient(url, key, {
+export const supabaseConfigured = Boolean(url && key)
+export const supabase = supabaseConfigured ? createClient(url, key, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
-})
+}) : null
 
 export const BUCKET = 'post-images'
 
 export async function uploadImage(file, userId) {
+  if (!supabase) throw new Error('Supabase is not configured.')
   const dataUrl = await compressImage(file, 1400)
   const blob = await (await fetch(dataUrl)).blob()
   const path = `${userId}/${crypto.randomUUID()}.jpg`

@@ -203,7 +203,7 @@ export default function Messages() {
                         .map((m) => m.name.split(' ')[0])
                         .join(', ')}`
                     : other
-                      ? `${user(other).status === 'online' ? 'online now' : user(other).status === 'away' ? 'away' : 'last seen recently'} · ${user(other).city}`
+                      ? `${user(other).status === 'online' ? 'online now' : user(other).status === 'away' ? 'away' : 'offline'} · ${user(other).city}`
                       : ''}
                 </span>
               </div>
