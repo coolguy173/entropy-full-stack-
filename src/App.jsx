@@ -12,6 +12,7 @@ import Profile from './pages/Profile'
 import Auth from './pages/Auth'
 import Onboarding from './pages/Onboarding'
 import { useStore } from './store'
+import { supabaseConfigured } from './lib/supabase'
 
 function Splash({ label = 'Opening entropy…' }) {
   return (
@@ -31,6 +32,15 @@ export default function App() {
   useEffect(() => {
     window.scrollTo({ top: 0 })
   }, [pathname])
+
+  if (!supabaseConfigured) {
+    return (
+      <div className="splash">
+        <p className="mono">Supabase configuration is required.</p>
+        <p className="dim">Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, then restart the app.</p>
+      </div>
+    )
+  }
 
   if (loading) return <Splash />
   if (!session) return <Auth />

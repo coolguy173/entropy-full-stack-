@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { ArrowRight, Check, Compass, RefreshCw, X } from 'lucide-react'
 import { useStore } from '../store'
 import { Avatar, Button, Empty, PageHead, StarBorder, Tag } from '../components/ui'
+import { scorePeople } from '../lib/recommendations'
 
 export default function Discover() {
   const { state, user, matchAction, acceptIncoming, me } = useStore()
@@ -17,7 +18,7 @@ export default function Discover() {
   const incoming = state.incoming[incomingIndex]
 
   const accept = () => {
-    matchAction(current.userId, 'accepted')
+    matchAction(current.userId, 'accepted', note)
     setNote('')
     setIndex((i) => Math.min(i, Math.max(0, pending.length - 2)))
   }
@@ -222,10 +223,5 @@ export default function Discover() {
 }
 
 function overlap(a, b) {
-  if (!a || !b) return 0
-  const mine = [...a.skills, ...a.interests].map((s) => s.toLowerCase())
-  const theirs = [...b.skills, ...b.interests].map((s) => s.toLowerCase())
-  const shared = mine.filter((s) => theirs.includes(s)).length
-  const base = 34 + shared * 9
-  return Math.min(96, base)
+  return scorePeople(a, b)
 }

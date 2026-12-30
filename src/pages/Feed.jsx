@@ -1,9 +1,10 @@
-import { useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { ImagePlus, Search, Sparkles, X } from 'lucide-react'
 import { useStore } from '../store'
 import PostCard from '../components/PostCard'
 import { Avatar, Empty, PageHead, Pill, StarBorder, Tag } from '../components/ui'
+import { rankFeedPosts } from '../lib/recommendations'
 
 const filters = [
   { value: 'all', label: 'Everything' },
@@ -15,8 +16,10 @@ const filters = [
 
 export default function Feed() {
   const { state, me, addPost, matchAction } = useStore()
+  const [params] = useSearchParams()
   const [filter, setFilter] = useState('all')
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => params.get('tag') || '')
+  const [sort, setSort] = useState('for-you')
   const [body, setBody] = useState('')
   const [tags, setTags] = useState('')
   const [kind, setKind] = useState('thought')
@@ -26,12 +29,18 @@ export default function Feed() {
 
   const posts = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return state.posts.filter((p) => {
+    const matching = state.posts.filter((p) => {
       if (filter !== 'all' && p.kind !== filter) return false
       if (!q) return true
-      return p.body.toLowerCase().includes(q) || p.tags.some((t) => t.includes(q))
+      return p.body.toLowerCase().includes(q) || p.tags.some((t) => t.toLowerCase().includes(q))
     })
-  }, [state.posts, filter, query])
+    return sort === 'recent' ? matching : rankFeedPosts(matching, { me, matches: state.matches })
+  }, [state.posts, state.matches, filter, query, sort, me])
+
+  useEffect(() => {
+    const tag = params.get('tag') || ''
+    if (tag) setQuery(tag)
+  }, [params])
 
   const trending = useMemo(() => {
     const counts = new Map()
@@ -123,6 +132,12 @@ export default function Feed() {
 
         <div className="feed-toolbar">
           <div className="feed-toolbar__pills">
+            <Pill active={sort === 'for-you'} onClick={() => setSort('for-you')}>
+              For you
+            </Pill>
+            <Pill active={sort === 'recent'} onClick={() => setSort('recent')}>
+              Recent
+            </Pill>
             {filters.map((f) => (
               <Pill key={f.value} active={filter === f.value} onClick={() => setFilter(f.value)}>
                 {f.label}
@@ -218,7 +233,7 @@ export default function Feed() {
           </div>
         </section>
 
-        <p className="rail__stamp mono">entropy / est. 2026 / no algorithm</p>
+        <p className="rail__stamp mono">entropy / est. 2026 / your feed, thoughtfully ranked</p>
       </aside>
     </div>
   )

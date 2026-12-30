@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { supabase, uploadImage } from './lib/supabase'
-import { uid } from './lib/utils'
+import { scorePeople } from './lib/recommendations'
 
 const StoreCtx = createContext(null)
 const ToastCtx = createContext(null)
@@ -26,7 +26,8 @@ const mapProfile = (p) => ({
   funFacts: p.fun_facts || [],
   links: p.links || [],
   avatar: p.avatar_url || null,
-  status: p.status || 'online',
+  status: 'offline',
+  lastSeen: p.last_seen || null,
   onboarded: !!p.onboarded,
   isSeed: !!p.is_seed,
   isMod: !!p.is_mod,
@@ -63,6 +64,7 @@ export function StoreProvider({ children }) {
   const [session, setSession] = useState(null)
   const [loading, setLoading] = useState(true)
   const [toast, setToast] = useState(null)
+  const [presence, setPresence] = useState({})
 
   useEffect(() => {
     if (!toast) return
@@ -73,6 +75,7 @@ export function StoreProvider({ children }) {
   const notify = useCallback((message, tone = 'default') => setToast({ id: Date.now(), message, tone }), [])
 
   const ensureProfile = useCallback(async (user) => {
+    if (!supabase) return null
     const { data: existing, error } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle()
     if (error) return null
     if (existing) return existing
@@ -87,7 +90,7 @@ export function StoreProvider({ children }) {
       age: null,
       band: '16-17',
       onboarded: false,
-      status: 'online',
+      status: 'offline',
       hue: Math.floor(Math.random() * 360),
     }
     let attempt = await supabase.from('profiles').insert(base).select('*').maybeSingle()
@@ -108,6 +111,7 @@ export function StoreProvider({ children }) {
   }, [])
 
   const refresh = useCallback(async () => {
+    if (!supabase) return
     const { data: auth } = await supabase.auth.getUser()
     const meId = auth?.user?.id
     if (!meId) {
@@ -237,8 +241,9 @@ export function StoreProvider({ children }) {
       )
       .map((p) => {
         const { reason, shared } = introReason(me, p)
-        return { userId: p.id, state: 'pending', reason, shared, note: '' }
+        return { userId: p.id, state: 'pending', reason, shared, score: scorePeople(me, p), note: '' }
       })
+      .sort((a, b) => b.score - a.score || a.userId.localeCompare(b.userId))
 
     const incoming = intros
       .filter((i) => i.to_id === meId && i.status === 'pending')
@@ -301,6 +306,86 @@ export function StoreProvider({ children }) {
   }, [])
 
   useEffect(() => {
+    const userId = session?.user?.id
+    if (!supabase || !userId) {
+      setPresence({})
+      return
+    }
+
+    let active = true
+    let presenceReady = false
+    let refreshTimer
+    const refreshFromRealtime = () => {
+      clearTimeout(refreshTimer)
+      refreshTimer = setTimeout(() => {
+        if (active) refresh()
+      }, 120)
+    }
+
+    const chatChannel = supabase
+      .channel(`live-chat:${userId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'thread_messages' }, refreshFromRealtime)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'thread_reads' }, refreshFromRealtime)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'threads' }, refreshFromRealtime)
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          notify('Live chat disconnected. Check your connection and Supabase Realtime setup.', 'warn')
+        }
+      })
+
+    const presenceChannel = supabase
+      .channel('online-users', { config: { presence: { key: userId } } })
+      .on('presence', { event: 'sync' }, () => {
+        if (!active) return
+        const next = {}
+        for (const [id, metas] of Object.entries(presenceChannel.presenceState())) {
+          if (!metas.length) continue
+          const online = metas.some((meta) => meta.status === 'online')
+          const timestamps = metas.map((meta) => meta.lastSeen).filter(Boolean).sort()
+          next[id] = { status: online ? 'online' : 'away', lastSeen: timestamps.at(-1) || null }
+        }
+        setPresence(next)
+      })
+      .subscribe(async (status) => {
+        if (status !== 'SUBSCRIBED') {
+          if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            notify('Could not establish live presence.', 'warn')
+          }
+          return
+        }
+        presenceReady = true
+        const { error } = await presenceChannel.track({
+          status: document.visibilityState === 'visible' ? 'online' : 'away',
+          lastSeen: new Date().toISOString(),
+        })
+        if (error) notify(error.message || 'Could not publish online status.', 'warn')
+      })
+
+    const updateVisibility = async () => {
+      if (!presenceReady) return
+      const { error } = await presenceChannel.track({
+        status: document.visibilityState === 'visible' ? 'online' : 'away',
+        lastSeen: new Date().toISOString(),
+      })
+      if (error && active) notify(error.message || 'Could not update online status.', 'warn')
+    }
+    document.addEventListener('visibilitychange', updateVisibility)
+
+    return () => {
+      active = false
+      clearTimeout(refreshTimer)
+      document.removeEventListener('visibilitychange', updateVisibility)
+      supabase.removeChannel(chatChannel)
+      supabase.removeChannel(presenceChannel)
+    }
+  }, [session?.user?.id, notify, refresh])
+
+  useEffect(() => {
+    if (!supabase) {
+      setLoading(false)
+      return
+    }
+
     let alive = true
     const init = async () => {
       const { data } = await supabase.auth.getSession()
@@ -324,12 +409,17 @@ export function StoreProvider({ children }) {
 
     return () => {
       alive = false
-      sub.subscription.unsubscribe()
+      sub?.subscription.unsubscribe()
     }
   }, [ensureProfile, refresh])
 
   const api = useMemo(() => {
-    const me = state.users.find((u) => u.id === state.me) || null
+    const users = state.users.map((user) => ({
+      ...user,
+      ...(presence[user.id] || { status: 'offline' }),
+    }))
+    const exposedState = { ...state, users }
+    const me = users.find((u) => u.id === state.me) || null
     const after = async (promise, message, tone = 'default') => {
       const { error } = await promise
       if (error) {
@@ -342,10 +432,10 @@ export function StoreProvider({ children }) {
     }
 
     return {
-      state,
+      state: exposedState,
       me,
-      users: state.users,
-      user: (id) => state.users.find((u) => u.id === id),
+      users,
+      user: (id) => users.find((u) => u.id === id),
       session,
       loading,
       notify,
@@ -449,12 +539,13 @@ export function StoreProvider({ children }) {
         )
       },
 
-      async matchAction(userId, action) {
+      async matchAction(userId, action, note = '') {
         if (!me) return
         await after(
           supabase.from('intros').insert({
             from_id: me.id,
             to_id: userId,
+            note: note.trim().slice(0, 160),
             status: action === 'accepted' ? 'pending' : 'declined',
           }),
           action === 'accepted' ? 'Invite sent — they can accept it from Discover' : 'Passed for now',
@@ -539,7 +630,7 @@ export function StoreProvider({ children }) {
       },
 
       async acceptConversation(convId) {
-        await after(supabase.from('threads').update({ status: 'inbox' }).eq('id', convId), 'Request accepted')
+        await after(supabase.rpc('accept_thread', { tid: convId }), 'Request accepted')
       },
 
       async declineConversation(convId) {
@@ -588,7 +679,7 @@ export function StoreProvider({ children }) {
         setState(empty)
       },
     }
-  }, [state, session, loading, notify, refresh])
+  }, [state, session, loading, notify, refresh, presence])
 
   return (
     <StoreCtx.Provider value={api}>
